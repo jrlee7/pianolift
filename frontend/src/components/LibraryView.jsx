@@ -5,7 +5,7 @@ import {
   backfillMp3Sizes, STORAGE_LIMIT_BYTES, STORAGE_WARN_FRACTION
 } from '../firebase.js'
 import {
-  importFromLibrary, buildDiskFromLibrary, scaleMidi, applyMp3Gain,
+  importFromLibrary, buildDiskFromLibrary, scaleMidi, applyMp3Gain, libraryMp3Vol,
   fitMidiToAudio
 } from '../api.js'
 import DiskTitlesModal from './DiskTitlesModal.jsx'
@@ -363,8 +363,9 @@ export default function LibraryView({ onEdit, onWatch }) {
         if (song.mp3Url) {
           const res = await fetch(song.mp3Url)
           if (!res.ok) throw new Error('MP3 download failed (' + res.status + ')')
-          // Drop the accompaniment by the same amount so it matches the piano.
-          mp3 = await applyMp3Gain(await res.blob(), bulkVol)
+          // Drop the accompaniment to match the piano: the song's own volume
+          // (already baked into its MIDI) times the bulk drop.
+          mp3 = await applyMp3Gain(await res.blob(), libraryMp3Vol(song, bulkVol))
         }
         if (song.midiBase64) {
           // Turn the piano down (velocity) if a volume drop is set; the backend

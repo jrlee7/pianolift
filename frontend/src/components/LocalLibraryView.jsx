@@ -4,7 +4,7 @@ import {
   localLibraryOnDisk
 } from '../localLibrary.js'
 import { downloadMidiBase64 } from '../firebase.js'
-import { scaleMidi, applyMp3Gain, fitMidiToAudio } from '../api.js'
+import { scaleMidi, applyMp3Gain, fitMidiToAudio, libraryMp3Vol } from '../api.js'
 
 // Windows/FAT-safe filename (mirrors the cloud library's fsSafe).
 function fsSafe(name) {
@@ -96,8 +96,10 @@ export default function LocalLibraryView({ onWatch }) {
         let gained = null
         if (song.hasMp3) {
           const mp3 = await localMp3Bytes(song.id)
-          // Drop the accompaniment by the same amount to match the piano.
-          if (mp3) gained = await applyMp3Gain(new Blob([mp3], { type: 'audio/mpeg' }), bulkVol)
+          // Drop the accompaniment to match the piano: the song's own volume
+          // (already baked into its MIDI) times the bulk drop.
+          if (mp3) gained = await applyMp3Gain(new Blob([mp3], { type: 'audio/mpeg' }),
+            libraryMp3Vol(song, bulkVol))
         }
         if (song.midiBase64) {
           // Non-destructive volume drop: rescale the stored MIDI's velocities.

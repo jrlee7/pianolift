@@ -399,6 +399,18 @@ export async function scaleMidi(midiBase64, volPct) {
   return data.midiBase64
 }
 
+// Volume (1-100) a library song's accompaniment MP3 must be written at to
+// match its piano. The song's own volume slider (settings.volPct) was baked
+// into its stored MIDI's velocities at save time, but the stored MP3 is the
+// untouched full-volume accompaniment — so the MP3 needs song x bulk, while
+// the MIDI only needs the bulk drop on top.
+export function libraryMp3Vol(song, bulkVol) {
+  const own = song && song.settings && song.settings.volPct != null
+    ? Number(song.settings.volPct) : 100
+  const bulk = bulkVol != null ? Number(bulkVol) : 100
+  return Math.max(1, Math.min(100, own * bulk / 100))
+}
+
 // Run a song's MIDI to the end of its accompaniment. The ENSPIRE ends a song
 // (and starts the next) at the MIDI's End-of-Track, so a MIDI that stops at the
 // last piano note cuts the backing's outro off mid-phrase. Library songs baked

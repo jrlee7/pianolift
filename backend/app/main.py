@@ -350,6 +350,31 @@ def probe_playlist(payload: dict = Body(...)):
     return {"title": title, "entries": entries}
 
 
+def _unbake_library_velocities(notes, settings):
+    """Library MIDI stores *exported* velocities: map_velocity's curve
+    (velMin/velMax/gamma) times the song's volume (volPct) was applied at save
+    time. Invert both in place to recover raw model velocities, so re-rendering
+    with the same saved settings reproduces the stored song instead of
+    applying the curve -- or the volume drop -- a second time."""
+    st = settings or {}
+    try:
+        vmin = float(st.get("velMin", 20))
+        vmax = float(st.get("velMax", 112))
+        g = float(st.get("gamma", 1.0))
+    except (TypeError, ValueError):
+        vmin, vmax, g = 20.0, 112.0, 1.0
+    scale = _vol_scale(st.get("volPct", 100))
+    for n in notes:
+        v = float(n["velocity"])
+        if 0.0 < scale < 0.999:
+            v = v / scale
+        if vmax > vmin and g > 0:
+            norm = (v - vmin) / (vmax - vmin)
+            norm = min(1.0, max(0.0, norm))
+            v = 127.0 * norm ** (1.0 / g)
+        n["velocity"] = max(1, min(127, int(round(v))))
+
+
 @app.post("/api/jobs/from-library")
 def create_job_from_midi(payload: dict = Body(...)):
     """Re-open a library song in the editor. Library songs are stored only as
@@ -383,18 +408,7 @@ def create_job_from_midi(payload: dict = Body(...)):
     # missing) to recover raw model velocities; the export sliders below
     # re-apply the same curve, so the round trip is lossless (mod rounding).
     settings = payload.get("settings") or {}
-    try:
-        vel_min = float(settings.get("velMin", 20))
-        vel_max = float(settings.get("velMax", 112))
-        gamma = float(settings.get("gamma", 1.0))
-    except (TypeError, ValueError):
-        vel_min, vel_max, gamma = 20.0, 112.0, 1.0
-    if vel_max > vel_min and gamma > 0:
-        for n in notes:
-            norm = (n["velocity"] - vel_min) / (vel_max - vel_min)
-            norm = min(1.0, max(0.0, norm))
-            n["velocity"] = max(1, min(127, int(round(
-                127.0 * norm ** (1.0 / gamma)))))
+    _unbake_library_velocities(notes, settings)
 
     with open(os.path.join(job_dir, "events.json"), "w") as f:
         json.dump({"notes": notes, "pedals": pedals}, f)
@@ -407,6 +421,7 @@ def create_job_from_midi(payload: dict = Body(...)):
         "velMin": settings.get("velMin", 20),
         "velMax": settings.get("velMax", 112),
         "gamma": settings.get("gamma", 1.0),
+        "volPct": settings.get("volPct", 100),
         "offsetMs": 0,
         "releaseMs": 0,
     }
@@ -1396,19 +1411,7 @@ def _decode_library_midi(raw, settings):
             os.unlink(tmp)
         except OSError:
             pass
-    st = settings or {}
-    try:
-        vmin = float(st.get("velMin", 20))
-        vmax = float(st.get("velMax", 112))
-        g = float(st.get("gamma", 1.0))
-    except (TypeError, ValueError):
-        vmin, vmax, g = 20.0, 112.0, 1.0
-    if vmax > vmin and g > 0:
-        for n in notes:
-            norm = (n["velocity"] - vmin) / (vmax - vmin)
-            norm = min(1.0, max(0.0, norm))
-            n["velocity"] = max(1, min(127, int(round(
-                127.0 * norm ** (1.0 / g)))))
+    _unbake_library_velocities(notes, settings)
     return notes, pedals
 
 
