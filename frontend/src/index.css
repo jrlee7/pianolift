@@ -492,8 +492,22 @@ audio { width: 100%; height: 34px; }
   position: absolute; left: 0; right: 0; bottom: 0;
   background: rgba(15, 17, 21, 0.85); transition: opacity 0.3s;
 }
-.player-stage.idle .player-bar { opacity: 0; pointer-events: none; }
+.player-stage.idle .player-bar {
+  opacity: 0; pointer-events: none; transform: translateY(100%);
+}
+.player-stage:fullscreen .player-bar { transition: opacity 0.3s, transform 0.3s; }
 .player-stage.idle { cursor: none; }
+/* Fullscreen + idle: the bar shrinks to a thin progress line along the bottom. */
+.player-mini { display: none; }
+.player-stage:fullscreen .player-mini {
+  display: block; position: absolute; left: 0; right: 0; bottom: 0;
+  height: 4px; background: rgba(255, 255, 255, 0.18);
+  opacity: 0; transition: opacity 0.3s; pointer-events: none;
+}
+.player-stage:fullscreen.idle .player-mini { opacity: 1; }
+.player-mini > div { height: 100%; background: var(--accent, #e0b23c); }
+.audio-out .out-dev { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.audio-out .warn { color: #e0a43c; }
 
 .player-drop {
   min-height: 220px; display: flex; flex-direction: column; gap: 8px;

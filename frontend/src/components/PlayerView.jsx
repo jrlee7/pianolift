@@ -3,13 +3,16 @@
 // videoMidiPlayer schedules the notes against it, so pause/seek/speed all
 // keep picture and piano locked.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getEvents, decodeMidi, saveJobSettings, jobVideoUrl, mediaVideoUrl,
   autoSyncJob, autoSyncMedia
 } from '../api.js'
 import { createMidiOut } from '../midiOut.js'
 import { startSoftTest } from '../softTest.js'
+import {
+  OUTPUT_MODES, sinkSupported, listOutputs, routeTo, startMirror
+} from '../audioRoute.js'
 import { createMockMidiOut, mockMidiEnabled } from '../devMockMidi.js'
 import { updateSongSettings } from '../firebase.js'
 import { localMp3Bytes } from '../localLibrary.js'
@@ -28,7 +31,16 @@ const LS = {
   sync: 'pf_default_sync_ms',
   pedal: 'pf_default_pedal_ms',
   vol: 'pf_video_volume',
-  vel: 'pf_vel_scale'
+  vel: 'pf_vel_scale',
+  outMode: 'pf_audio_mode',
+  outTv: 'pf_audio_tv',
+  outPiano: 'pf_audio_piano',
+  pianoVol: 'pf_audio_piano_vol',
+  pianoDelay: 'pf_audio_piano_delay'
+}
+
+function lsStr(key, fallback) {
+  try { const v = localStorage.getItem(key); return v != null ? v : fallback } catch (e) { return fallback }
 }
 
 function lsNum(key, fallback) {
@@ -103,6 +115,19 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   const [volume, setVolume] = useState(function () { return lsNum(LS.vol, 1) })
   const [isFs, setIsFs] = useState(false)
   const [fsIdle, setFsIdle] = useState(false)
+  const barHoverRef = useRef(false)
+
+  // where the video's sound plays (see audioRoute.js)
+  const [outMode, setOutMode] = useState(function () { return lsStr(LS.outMode, 'default') })
+  const [outTv, setOutTv] = useState(function () { return lsStr(LS.outTv, '') })
+  const [outPiano, setOutPiano] = useState(function () { return lsStr(LS.outPiano, '') })
+  const [pianoVol, setPianoVol] = useState(function () { return lsNum(LS.pianoVol, 1) })
+  const [pianoDelay, setPianoDelay] = useState(function () { return lsNum(LS.pianoDelay, 0) })
+  const pianoDelayRef = useRef(pianoDelay)
+  pianoDelayRef.current = pianoDelay
+  const [audioOuts, setAudioOuts] = useState([])
+  const [routeErr, setRouteErr] = useState(null)
+  const pianoAudioRef = useRef(null)
 
   // piano — see the align/trim note at the top of the file
   const [trimMs, setTrimMs] = useState(function () { return lsNum(LS.sync, 0) })
@@ -424,6 +449,56 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
     if (v) { v.volume = volume; v.muted = muted }
     localStorage.setItem(LS.vol, String(volume))
   }, [volume, muted, videoUrl])
+
+  // --- sound output routing (TV / piano speakers / both)
+  const refreshOutputs = useCallback(function (unlock) {
+    listOutputs(unlock).then(setAudioOuts).catch(function () { setAudioOuts([]) })
+  }, [])
+  useEffect(function () {
+    refreshOutputs(false)
+    const md = navigator.mediaDevices
+    if (!md || !md.addEventListener) return
+    const onChange = function () { refreshOutputs(false) }
+    md.addEventListener('devicechange', onChange)
+    return function () { md.removeEventListener('devicechange', onChange) }
+  }, [refreshOutputs])
+  useEffect(function () {
+    try {
+      localStorage.setItem(LS.outMode, outMode)
+      localStorage.setItem(LS.outTv, outTv)
+      localStorage.setItem(LS.outPiano, outPiano)
+      localStorage.setItem(LS.pianoVol, String(pianoVol))
+      localStorage.setItem(LS.pianoDelay, String(pianoDelay))
+    } catch (e) { /* storage blocked: choices last this session only */ }
+  }, [outMode, outTv, outPiano, pianoVol, pianoDelay])
+  // The video itself plays to the TV (tv/both), the piano (piano), or the
+  // computer default.
+  useEffect(function () {
+    const v = videoRef.current
+    if (!v || outMode === 'default' && !v.sinkId) { setRouteErr(null); return }
+    const dev = outMode === 'piano' ? outPiano
+      : (outMode === 'tv' || outMode === 'both') ? outTv : ''
+    routeTo(v, dev).then(setRouteErr)
+  }, [outMode, outTv, outPiano, videoUrl])
+  // "Both": a hidden copy of the soundtrack plays to the piano's speakers,
+  // locked to the video.
+  useEffect(function () {
+    const v = videoRef.current
+    const a = pianoAudioRef.current
+    if (outMode !== 'both' || !v || !a || !videoUrl) return
+    let stop = null
+    let dead = false
+    routeTo(a, outPiano).then(function (err) {
+      if (dead) return
+      if (err) { setRouteErr(err); return }
+      stop = startMirror(v, a, function () { return pianoDelayRef.current })
+    })
+    return function () { dead = true; if (stop) stop() }
+  }, [outMode, outPiano, videoUrl])
+  useEffect(function () {
+    const a = pianoAudioRef.current
+    if (a) { a.volume = Math.max(0, Math.min(1, volume * pianoVol)); a.muted = muted }
+  }, [volume, pianoVol, muted, outMode, videoUrl])
   useEffect(function () {
     const v = videoRef.current
     if (v) v.playbackRate = speed
@@ -627,13 +702,27 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
     return '⚠ Auto sync failed: ' + a.msg
   }
 
-  // In fullscreen the transport bar hides after a moment of stillness.
+  // In fullscreen the transport bar shrinks to a thin progress line after a
+  // moment of stillness; moving the mouse brings it back. It stays up while
+  // paused or while the pointer is on the bar.
+  function armIdle() {
+    if (idleTimer.current) clearTimeout(idleTimer.current)
+    idleTimer.current = setTimeout(function () {
+      const v = videoRef.current
+      if (barHoverRef.current || !v || v.paused) return
+      setFsIdle(true)
+    }, 2500)
+  }
   function stageMouseMove() {
     if (!isFs) return
     setFsIdle(false)
-    if (idleTimer.current) clearTimeout(idleTimer.current)
-    idleTimer.current = setTimeout(function () { setFsIdle(true) }, 2500)
+    armIdle()
   }
+  useEffect(function () {
+    if (!isFs) { setFsIdle(false); return }
+    if (playing) armIdle(); else setFsIdle(false)
+    return function () { if (idleTimer.current) clearTimeout(idleTimer.current) }
+  }, [isFs, playing])
 
   // Keyboard transport — skipped while typing in a field.
   useEffect(function () {
@@ -835,7 +924,17 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
           </div>
         )}
 
-        <div className="player-bar">
+        {videoUrl && outMode === 'both' && (
+          <audio ref={pianoAudioRef} src={videoUrl} preload="auto" style={{ display: 'none' }} />
+        )}
+
+        <div className="player-mini" aria-hidden="true">
+          <div style={{ width: (duration ? Math.min(100, time / duration * 100) : 0) + '%' }} />
+        </div>
+
+        <div className="player-bar"
+          onMouseEnter={function () { barHoverRef.current = true; setFsIdle(false) }}
+          onMouseLeave={function () { barHoverRef.current = false; if (isFs) armIdle() }}>
           <button className="primary" disabled={!ready} onClick={togglePlay}>
             {playing ? '⏸' : '▶'}
           </button>
@@ -1006,6 +1105,64 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
               : 'The real piano is the sound — mute the video (m) if hearing '
                 + 'the recording\'s piano doubles it.'}
           </div>
+        </div>
+
+        <div className="player-group audio-out">
+          <label>Video sound plays on</label>
+          {!sinkSupported() ? (
+            <div className="meta">Choosing a sound output needs the desktop app (or Chrome/Edge).</div>
+          ) : (
+            <>
+              <div className="row">
+                <select value={outMode} onChange={function (e) { setOutMode(e.target.value) }}>
+                  {OUTPUT_MODES.map(function (m) {
+                    return <option key={m.id} value={m.id}>{m.label}</option>
+                  })}
+                </select>
+                <button className="ghost" title="Refresh the list of sound outputs (and show their names)"
+                  onClick={function () { refreshOutputs(true) }}>↻</button>
+              </div>
+              {(outMode === 'tv' || outMode === 'both') && (
+                <label className="out-dev">TV output
+                  <select value={outTv} onChange={function (e) { setOutTv(e.target.value) }}>
+                    <option value="">Computer default</option>
+                    {audioOuts.map(function (o) { return <option key={o.id} value={o.id}>{o.name}</option> })}
+                  </select>
+                </label>
+              )}
+              {(outMode === 'piano' || outMode === 'both') && (
+                <label className="out-dev">Piano speakers output
+                  <select value={outPiano} onChange={function (e) { setOutPiano(e.target.value) }}>
+                    <option value="">Computer default</option>
+                    {audioOuts.map(function (o) { return <option key={o.id} value={o.id}>{o.name}</option> })}
+                  </select>
+                </label>
+              )}
+              {outMode === 'both' && outTv === outPiano && (
+                <div className="meta warn">Pick two different outputs — both are set to the same one.</div>
+              )}
+              {outMode === 'both' && (
+                <>
+                  <label style={{ marginTop: 6 }}>
+                    Piano speakers volume <strong>{Math.round(pianoVol * 100)}%</strong>
+                  </label>
+                  <input type="range" min="0" max="1" step="0.05" value={pianoVol}
+                    onChange={function (e) { setPianoVol(parseFloat(e.target.value)) }} />
+                  <label>
+                    Piano speakers timing <strong>{pianoDelay > 0 ? '+' : ''}{pianoDelay} ms</strong>
+                    <span className="meta"> (+ = later; match it to the TV's sound)</span>
+                  </label>
+                  <input type="range" min="-300" max="300" step="10" value={pianoDelay}
+                    onChange={function (e) { setPianoDelay(parseInt(e.target.value, 10)) }} />
+                </>
+              )}
+              {routeErr && <div className="meta warn">⚠ {routeErr}</div>}
+              <div className="meta">
+                Piano speakers: cable from the laptop's headphone jack to the
+                OMNI IN jacks on the box under the piano (3.5 mm to RCA).
+              </div>
+            </>
+          )}
         </div>
 
         <div className="player-group">
