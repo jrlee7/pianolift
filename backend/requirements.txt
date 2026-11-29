@@ -40,4 +40,4 @@ soundfile>=0.12
 # keep this fresh when downloads start failing. [default] pulls yt-dlp-ejs,
 # the JS challenge solver YouTube needs (runs via node or deno; one must be
 # on PATH or downloads 403).
-yt-dlp[default]>=2026.7.4
+yt-dlp[default]>=2026.11.23
