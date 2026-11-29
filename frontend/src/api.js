@@ -94,7 +94,9 @@ export async function getJob(id) {
 
 export async function deleteJob(id) {
   const res = await fetch(BASE + '/jobs/' + id, { method: 'DELETE' })
-  if (!res.ok) throw new Error('Delete failed')
+  // 404 = the job is already gone, which is what a delete wants.
+  if (res.status === 404) return { ok: true }
+  if (!res.ok) throw new Error('Delete failed (' + res.status + ')')
   return res.json()
 }
 

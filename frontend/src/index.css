@@ -419,6 +419,15 @@ audio { width: 100%; height: 34px; }
   padding: 5px 8px; font-size: 12px; cursor: pointer;
 }
 .lib-folder-sel:focus { outline: none; border-color: var(--accent); }
+.lib-move-sel {
+  width: auto; margin-top: 0; font-size: 13px;
+  color: var(--text); border-color: var(--accent);
+}
+/* Keeps Move-to in reach while ticking songs far down the list. */
+.lib-sticky {
+  position: sticky; top: 0; z-index: 5;
+  background: var(--bg); padding: 8px 0;
+}
 
 /* Folder chips */
 .folder-bar {

@@ -132,6 +132,7 @@ export default function App() {
   // Anchor for shift-click range selection of the song checkboxes (the last
   // box the user clicked without shift), like a file-manager list.
   const lastSelectedRef = useRef(null)
+  const movingRef = useRef(false)
   // The folder chosen for the last bulk "copy to folder", so repeat copies can
   // skip the OS picker. { label, write } — see pickTargetFolder().
   const lastFolderRef = useRef(null)
@@ -504,10 +505,24 @@ export default function App() {
 
   // Move every selected finished song to the cloud library (MIDI + accompaniment
   // MP3), then drop it from the Convert list so each song lives in one place.
+  // The ref locks out a second click right away; without it, clicks during the
+  // (slow) duplicate lookup each started their own move and saved every song
+  // again.
   async function handleMoveToLibrary() {
-    if (!firebaseReady) return
+    if (!firebaseReady || movingRef.current) return
     const chosen = chosenJobs()
     if (!chosen.length) return
+    movingRef.current = true
+    setBatch({ done: 0, total: chosen.length, verb: 'Moving' })
+    try {
+      await moveToLibrary(chosen)
+    } finally {
+      movingRef.current = false
+      setBatch(null)
+    }
+  }
+
+  async function moveToLibrary(chosen) {
     // Flag songs already in the library (same source link or title). Let the
     // user add them again or skip just those. A lookup failure skips the check
     // rather than blocking the move.

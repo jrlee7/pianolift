@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { unfiledDuplicates } from '../dedupe.js'
 import {
   firebaseReady, listSongs, deleteSong, renameSong, downloadMidiBase64,
   listFolders, createFolder, deleteFolder, setSongFolder,
@@ -62,6 +63,7 @@ export default function LibraryView({ onEdit, onWatch }) {
   const [draft, setDraft] = useState('')
   const [newFolder, setNewFolder] = useState(null) // null = closed, '' = typing
   const [selected, setSelected] = useState(function () { return new Set() })
+  const lastSelectedRef = useRef(null) // anchor for shift-click ranges
   // Transfer-time volume drop (1-100%) applied to the selected songs as they're
   // copied/burned — non-destructive, the stored library copy is untouched.
   const [bulkVol, setBulkVol] = useState(100)
@@ -155,6 +157,10 @@ export default function LibraryView({ onEdit, onWatch }) {
     })
     return list
   }, [songs, search, sort, active])
+
+  const duplicates = useMemo(function () {
+    return unfiledDuplicates(songs)
+  }, [songs])
 
   if (!firebaseReady) {
     return (
@@ -250,9 +256,17 @@ export default function LibraryView({ onEdit, onWatch }) {
     }
   }
 
-  // Move every selected song into one folder ('' = Unfiled) in a single go.
+  // Move songs into one folder ('' = Unfiled) in a single go: the selected
+  // ones, or everything on screen when nothing is selected.
   async function handleBulkMove(folder) {
-    const chosen = songs.filter(function (s) { return selected.has(s.id) })
+    let chosen = songs.filter(function (s) { return selected.has(s.id) })
+    if (!selected.size) {
+      chosen = visible.filter(function (s) { return (s.folder || '') !== folder })
+      if (!chosen.length) return
+      if (!confirm('Move all ' + chosen.length + ' song' +
+        (chosen.length === 1 ? '' : 's') + ' shown to ' +
+        (folder ? '"' + folder + '"' : 'Unfiled') + '?')) return
+    }
     if (!chosen.length) return
     const next = folder || null
     const ids = new Set(chosen.map(function (s) { return s.id }))
@@ -298,7 +312,21 @@ export default function LibraryView({ onEdit, onWatch }) {
     }
   }
 
-  function toggleSelect(id) {
+  // Shift-click selects the whole run from the last box clicked to this one.
+  function toggleSelect(id, shift) {
+    const order = visible.map(function (s) { return s.id })
+    const a = order.indexOf(lastSelectedRef.current)
+    const b = order.indexOf(id)
+    lastSelectedRef.current = id
+    if (shift && a !== -1 && b !== -1 && a !== b) {
+      setSelected(function (prev) {
+        const next = new Set(prev)
+        order.slice(Math.min(a, b), Math.max(a, b) + 1)
+          .forEach(function (x) { next.add(x) })
+        return next
+      })
+      return
+    }
     setSelected(function (prev) {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
@@ -488,6 +516,20 @@ export default function LibraryView({ onEdit, onWatch }) {
     if (!chosen.length) return
     if (!confirm('Delete ' + chosen.length + ' song' + (chosen.length === 1 ? '' : 's') +
       ' from the library? Stored MP3s are deleted too. This can\'t be undone.')) return
+    await deleteSongs(chosen)
+  }
+
+  async function handleRemoveDuplicates() {
+    const chosen = duplicates
+    if (!chosen.length) return
+    const titles = Array.from(new Set(chosen.map(function (s) { return s.title })))
+    if (!confirm('Delete ' + chosen.length + ' extra cop' +
+      (chosen.length === 1 ? 'y' : 'ies') + ' from Unfiled? One copy of each ' +
+      'song stays. This can\'t be undone.\n\n' + titles.join('\n'))) return
+    await deleteSongs(chosen)
+  }
+
+  async function deleteSongs(chosen) {
     setCopyResult(null)
     setCopying({ done: 0, total: chosen.length, del: true })
     const errors = []
@@ -629,10 +671,17 @@ export default function LibraryView({ onEdit, onWatch }) {
           {visible.length}{search ? ' of ' + songs.length : ''} song
           {visible.length === 1 ? '' : 's'}
         </span>
+        {!loading && duplicates.length > 0 && (
+          <button className="ghost danger" disabled={Boolean(copying)}
+            title="Delete extra copies from Unfiled. Songs in folders are never touched."
+            onClick={handleRemoveDuplicates}>
+            🧹 Remove {duplicates.length} duplicate{duplicates.length === 1 ? '' : 's'} in Unfiled
+          </button>
+        )}
       </div>
 
       {!loading && visible.length > 0 && (
-        <div className="lib-select-bar">
+        <div className="lib-select-bar lib-sticky">
           <button className="ghost" onClick={selectAllVisible}>
             Select all ({visible.length})
           </button>
@@ -641,16 +690,18 @@ export default function LibraryView({ onEdit, onWatch }) {
           )}
           <span className="meta">{selected.size} selected</span>
           <select
-            className="lib-folder-sel"
+            className="lib-folder-sel lib-move-sel"
             value=""
-            disabled={selected.size === 0 || Boolean(copying)}
-            title="Move all selected songs into a folder"
+            disabled={Boolean(copying)}
+            title="Move the selected songs (or everything shown) into a folder. Shift-click boxes to select a range."
             onChange={function (e) {
               if (e.target.value === '') return
               handleBulkMove(e.target.value === '__unfiled__' ? '' : e.target.value)
             }}
           >
-            <option value="">📁 Move selected to…</option>
+            <option value="">
+              📁 Move {selected.size ? selected.size + ' selected' : 'all ' + visible.length + ' shown'} to…
+            </option>
             <option value="__unfiled__">📂 Unfiled</option>
             {folderNames.map(function (n) {
               return <option key={n} value={n}>📁 {n}</option>
@@ -770,7 +821,7 @@ export default function LibraryView({ onEdit, onWatch }) {
             <div className={'card lib-card' + (isSel ? ' lib-card-sel' : '')} key={song.id}>
               <label className="lib-select">
                 <input type="checkbox" checked={isSel}
-                  onChange={function () { toggleSelect(song.id) }} />
+                  onChange={function (e) { toggleSelect(song.id, e.nativeEvent.shiftKey) }} />
                 <span>Select</span>
               </label>
               <div className="lib-card-head">
