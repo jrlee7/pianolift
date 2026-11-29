@@ -9,7 +9,6 @@ import {
   autoSyncJob, autoSyncMedia
 } from '../api.js'
 import { createMidiOut } from '../midiOut.js'
-import { startSoftTest } from '../softTest.js'
 import {
   OUTPUT_MODES, sinkSupported, listOutputs, routeTo, startMirror
 } from '../audioRoute.js'
@@ -178,23 +177,6 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   const midi = midiRef.current
 
   useEffect(function () { midi.init() }, [])
-
-  // Live soft test: step note strength up over USB TO HOST to find the
-  // quietest the acoustic piano will reliably play.
-  const [softStep, setSoftStep] = useState(null)
-  const softStopRef = useRef(null)
-  function stopSoftTest() {
-    if (softStopRef.current) { softStopRef.current(); softStopRef.current = null }
-  }
-  function handleSoftTest() {
-    if (softStopRef.current) { stopSoftTest(); midi.panic(); return }
-    if (playerRef.current && playerRef.current.panic) playerRef.current.panic()
-    softStopRef.current = startSoftTest(midi, function (s) {
-      setSoftStep(s)
-      if (!s) softStopRef.current = null
-    })
-  }
-  useEffect(function () { return function () { stopSoftTest() } }, [])
 
   // Entry buttons elsewhere in the app can retarget an already-open player.
   useEffect(function () {
@@ -1174,26 +1156,14 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
             <button disabled={!midi.connected} onClick={function () { midi.testPedal() }}>
               🦶 Test pedal
             </button>
-            <button disabled={!midi.connected} onClick={handleSoftTest}
-              title="Play a chord live at rising strengths (5 → 60) to find the softest the piano plays every note">
-              {softStep ? '⏹ Stop soft test' : '🤫 Soft test'}
-            </button>
             <button className="danger" disabled={!midi.connected}
               onClick={function () {
-                stopSoftTest()
                 if (playerRef.current) playerRef.current.panic()
                 else midi.panic()
               }}>
               ⏹ Stop all notes
             </button>
           </div>
-          {softStep && (
-            <div className="notice soft-test-step">
-              Soft test — strength <strong>{softStep.velocity}</strong>
-              {' '}(step {softStep.index + 1} of {softStep.total}). Note the first
-              step where every note of the chord sounds.
-            </div>
-          )}
           <div className="row" style={{ marginTop: 8 }}>
             <button disabled={!songJob && !(sel === 'lib' && libSong)} onClick={handleSaveSync}
               title="Remember these offsets for this song">
