@@ -10,7 +10,8 @@ import {
 } from '../api.js'
 import { createMidiOut } from '../midiOut.js'
 import {
-  OUTPUT_MODES, sinkSupported, listOutputs, routeTo, startMirror
+  OUTPUT_MODES, sinkSupported, listOutputs, routeTo, startMirror,
+  measureSpeakerDelay
 } from '../audioRoute.js'
 import { createMockMidiOut, mockMidiEnabled } from '../devMockMidi.js'
 import { updateSongSettings } from '../firebase.js'
@@ -127,6 +128,7 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   const [audioOuts, setAudioOuts] = useState([])
   const [routeErr, setRouteErr] = useState(null)
   const pianoAudioRef = useRef(null)
+  const pianoOut = outMode === 'both' || outMode === 'piano'
 
   // piano — see the align/trim note at the top of the file
   const [trimMs, setTrimMs] = useState(function () { return lsNum(LS.sync, 0) })
@@ -428,9 +430,10 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   }, [pedalOn])
   useEffect(function () {
     const v = videoRef.current
-    if (v) { v.volume = volume; v.muted = muted }
+    // Piano-speakers-only: the delayed copy carries the sound, the video is silent.
+    if (v) { v.volume = volume; v.muted = muted || outMode === 'piano' }
     localStorage.setItem(LS.vol, String(volume))
-  }, [volume, muted, videoUrl])
+  }, [volume, muted, videoUrl, outMode])
 
   // --- sound output routing (TV / piano speakers / both)
   const refreshOutputs = useCallback(function (unlock) {
@@ -453,21 +456,23 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
       localStorage.setItem(LS.pianoDelay, String(pianoDelay))
     } catch (e) { /* storage blocked: choices last this session only */ }
   }, [outMode, outTv, outPiano, pianoVol, pianoDelay])
-  // The video itself plays to the TV (tv/both), the piano (piano), or the
-  // computer default.
+  // The video itself plays to the TV (tv/both) or the computer default
+  // (default; muted in piano-only mode).
   useEffect(function () {
     const v = videoRef.current
-    if (!v || outMode === 'default' && !v.sinkId) { setRouteErr(null); return }
-    const dev = outMode === 'piano' ? outPiano
-      : (outMode === 'tv' || outMode === 'both') ? outTv : ''
+    if (!v || (outMode === 'default' || outMode === 'piano') && !v.sinkId) {
+      setRouteErr(null); return
+    }
+    const dev = (outMode === 'tv' || outMode === 'both') ? outTv : ''
     routeTo(v, dev).then(setRouteErr)
-  }, [outMode, outTv, outPiano, videoUrl])
-  // "Both": a hidden copy of the soundtrack plays to the piano's speakers,
-  // locked to the video.
+  }, [outMode, outTv, videoUrl])
+  // Piano speakers (alone or with the TV): a hidden copy of the soundtrack
+  // plays there, locked to the video and shifted by the measured delay so it
+  // lands with the TV's picture and sound.
   useEffect(function () {
     const v = videoRef.current
     const a = pianoAudioRef.current
-    if (outMode !== 'both' || !v || !a || !videoUrl) return
+    if (!pianoOut || !v || !a || !videoUrl) return
     let stop = null
     let dead = false
     routeTo(a, outPiano).then(function (err) {
@@ -476,7 +481,33 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
       stop = startMirror(v, a, function () { return pianoDelayRef.current })
     })
     return function () { dead = true; if (stop) stop() }
-  }, [outMode, outPiano, videoUrl])
+  }, [pianoOut, outPiano, videoUrl])
+
+  // One click: time the TV and the piano speakers with the mic and set the
+  // piano-speaker delay so all three (picture, TV sound, piano speakers) line
+  // up. The piano's keys are already lined up with the picture by auto sync +
+  // room trim.
+  const [speakerMeasure, setSpeakerMeasure] = useState(null) // {busy, msg, ok}
+  async function handleMatchSpeakers() {
+    if (speakerMeasure && speakerMeasure.busy) return
+    const v = videoRef.current
+    if (v && !v.paused) v.pause()
+    setSpeakerMeasure({ busy: true, msg: 'Starting…' })
+    try {
+      const r = await measureSpeakerDelay(outTv, outPiano, function (msg) {
+        setSpeakerMeasure({ busy: true, msg: msg })
+      })
+      const d = Math.max(-500, Math.min(500, r.delayMs))
+      setPianoDelay(d)
+      setSpeakerMeasure({
+        ok: true,
+        msg: '✓ TV ' + r.tvMs + ' ms, piano speakers ' + r.pianoMs +
+          ' ms → piano speakers set ' + (d > 0 ? '+' : '') + d + ' ms'
+      })
+    } catch (e) {
+      setSpeakerMeasure({ msg: '⚠ Couldn\'t measure: ' + (e.message || e) })
+    }
+  }
   useEffect(function () {
     const a = pianoAudioRef.current
     if (a) { a.volume = Math.max(0, Math.min(1, volume * pianoVol)); a.muted = muted }
@@ -906,7 +937,7 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
           </div>
         )}
 
-        {videoUrl && outMode === 'both' && (
+        {videoUrl && pianoOut && (
           <audio ref={pianoAudioRef} src={videoUrl} preload="auto" style={{ display: 'none' }} />
         )}
 
@@ -1104,15 +1135,16 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
                 <button className="ghost" title="Refresh the list of sound outputs (and show their names)"
                   onClick={function () { refreshOutputs(true) }}>↻</button>
               </div>
-              {(outMode === 'tv' || outMode === 'both') && (
-                <label className="out-dev">TV output
+              {(outMode === 'tv' || pianoOut) && (
+                <label className="out-dev">
+                  {outMode === 'piano' ? 'TV output (used only to time the picture)' : 'TV output'}
                   <select value={outTv} onChange={function (e) { setOutTv(e.target.value) }}>
                     <option value="">Computer default</option>
                     {audioOuts.map(function (o) { return <option key={o.id} value={o.id}>{o.name}</option> })}
                   </select>
                 </label>
               )}
-              {(outMode === 'piano' || outMode === 'both') && (
+              {pianoOut && (
                 <label className="out-dev">Piano speakers output
                   <select value={outPiano} onChange={function (e) { setOutPiano(e.target.value) }}>
                     <option value="">Computer default</option>
@@ -1120,10 +1152,10 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
                   </select>
                 </label>
               )}
-              {outMode === 'both' && outTv === outPiano && (
+              {pianoOut && outTv === outPiano && (
                 <div className="meta warn">Pick two different outputs — both are set to the same one.</div>
               )}
-              {outMode === 'both' && (
+              {pianoOut && (
                 <>
                   <label style={{ marginTop: 6 }}>
                     Piano speakers volume <strong>{Math.round(pianoVol * 100)}%</strong>
@@ -1132,10 +1164,27 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
                     onChange={function (e) { setPianoVol(parseFloat(e.target.value)) }} />
                   <label>
                     Piano speakers timing <strong>{pianoDelay > 0 ? '+' : ''}{pianoDelay} ms</strong>
-                    <span className="meta"> (+ = later; match it to the TV's sound)</span>
+                    <span className="meta"> (+ = later, to land with the TV)</span>
                   </label>
-                  <input type="range" min="-300" max="300" step="10" value={pianoDelay}
+                  <input type="range" min="-500" max="500" step="5" value={pianoDelay}
                     onChange={function (e) { setPianoDelay(parseInt(e.target.value, 10)) }} />
+                  <div className="row">
+                    <button disabled={(speakerMeasure && speakerMeasure.busy) || outTv === outPiano}
+                      onClick={handleMatchSpeakers}
+                      title="Clicks on the TV and the piano speakers, times them with the laptop mic, and sets the timing so picture, TV sound and piano speakers land together">
+                      {speakerMeasure && speakerMeasure.busy ? '⏳ Measuring…' : '⚡ Match piano speakers to TV'}
+                    </button>
+                  </div>
+                  {speakerMeasure && (
+                    <div className={'meta' + (speakerMeasure.ok || speakerMeasure.busy ? '' : ' warn')}>
+                      {speakerMeasure.msg}
+                    </div>
+                  )}
+                  <div className="meta">
+                    Run once with the TV and piano speakers turned up and the room
+                    quiet; the laptop's mic listens. The piano's keys stay lined up
+                    by auto sync and room trim.
+                  </div>
                 </>
               )}
               {routeErr && <div className="meta warn">⚠ {routeErr}</div>}

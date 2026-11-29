@@ -408,7 +408,7 @@ export function createCalibrator(midi) {
 // it plays out the system's default output — set that to the TV over HDMI and
 // the click travels the same picture/audio path we're trying to time. Returns
 // { beep, dispose }; beep() fires once and resolves to the perf.now it started.
-export function makeBeepPlayer() {
+export function makeBeepPlayer(deviceId) {
   const sr = 44100
   const durSec = 0.06
   const n = Math.floor(sr * durSec)
@@ -432,7 +432,12 @@ export function makeBeepPlayer() {
   for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i])
   const el = new Audio('data:audio/wav;base64,' + btoa(bin))
   el.preload = 'auto'
+  // Optional: send the click to one specific output (TV vs piano speakers).
+  const routed = deviceId && typeof el.setSinkId === 'function'
+    ? el.setSinkId(deviceId).catch(function () { /* stays on default */ })
+    : Promise.resolve()
   async function beep() {
+    await routed
     try { el.currentTime = 0 } catch (e) { /* */ }
     const p = el.play()
     if (p && p.catch) p.catch(function () { /* autoplay/route hiccup */ })
