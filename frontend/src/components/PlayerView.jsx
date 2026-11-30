@@ -97,6 +97,9 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   libSongRef.current = libSong
   // every library song, for the song picker (null until loaded)
   const [libList, setLibList] = useState(null)
+  // The picker lists only songs with a saved video unless this is ticked (for
+  // playing a song against a video file picked by hand).
+  const [showAllSongs, setShowAllSongs] = useState(false)
   const [perf, setPerf] = useState(null)       // prepared note/pedal events
   const [songJob, setSongJob] = useState(null) // backing job when sel=job:*
   const [loadErr, setLoadErr] = useState(null)
@@ -819,6 +822,16 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
     : songJob ? songJob.name : ''
   const ready = Boolean(perf && videoUrl)
 
+  // The current song stays listed even without a video, so the picker can
+  // always show what is loaded.
+  const selValue = sel === 'lib' && libSong ? 'lib:' + libSong.id : sel
+  const pickerJobs = doneJobs.filter(function (j) {
+    return showAllSongs || j.videoFile || selValue === 'job:' + j.id
+  })
+  const pickerLib = (libList || []).filter(function (s) {
+    return showAllSongs || s.localVideo || selValue === 'lib:' + s.id
+  })
+
   return (
     <div className="player">
       {midi.error && <div className="notice warn">{midi.error}</div>}
@@ -833,7 +846,7 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
 
       <div className="player-top">
         <select
-          value={sel === 'lib' && libSong ? 'lib:' + libSong.id : sel}
+          value={selValue}
           onChange={function (e) {
             const v = e.target.value
             setSaveMsg(null)
@@ -851,18 +864,18 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
           {sel === 'lib' && libSong && !(libList || []).some(function (s) { return s.id === libSong.id }) && (
             <option value={'lib:' + libSong.id}>☁ {libSong.title}</option>
           )}
-          {doneJobs.length > 0 && (
+          {pickerJobs.length > 0 && (
             <optgroup label="Convert tab">
-              {doneJobs.map(function (j) {
+              {pickerJobs.map(function (j) {
                 return <option key={j.id} value={'job:' + j.id}>
                   {j.videoFile ? '🎞 ' : ''}{j.name}
                 </option>
               })}
             </optgroup>
           )}
-          {libList && libList.length > 0 && (
+          {pickerLib.length > 0 && (
             <optgroup label="Library (🎞 = has its video)">
-              {libList.map(function (s) {
+              {pickerLib.map(function (s) {
                 return <option key={s.id} value={'lib:' + s.id}>
                   {s.localVideo ? '🎞 ' : ''}{s.title}
                 </option>
@@ -870,6 +883,11 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
             </optgroup>
           )}
         </select>
+        <label className="meta" title="Also list songs with no saved video, to play them against a video file you choose">
+          <input type="checkbox" checked={showAllSongs}
+            onChange={function (e) { setShowAllSongs(e.target.checked) }} />
+          {' '}Show songs without video
+        </label>
 
         <button onClick={function () { fileRef.current.click() }}>
           🎬 {videoName ? videoName : 'Choose video file…'}
