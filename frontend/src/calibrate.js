@@ -140,7 +140,7 @@ export function createCalibrator(midi) {
     const src = audioCtx.createMediaStreamSource(micStream)
     stopOnset = createMicOnsetStream(audioCtx, src, function (perf) {
       onsetBuffer.push(perf)
-      if (onsetBuffer.length > 64) onsetBuffer.shift()
+      if (onsetBuffer.length > 256) onsetBuffer.shift()
     })
   }
 
@@ -399,6 +399,9 @@ export function createCalibrator(midi) {
     verifyDelayMode,
     measureMicOffset,
     measureTv,
+    // raw acoustic onsets (performance.now ms) heard since the last clear
+    onsets: function () { return onsetBuffer.slice() },
+    clearOnsets: function () { onsetBuffer = [] },
     get hasMic() { return Boolean(audioCtx) }
   }
 }

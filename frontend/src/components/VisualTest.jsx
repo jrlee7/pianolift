@@ -22,7 +22,7 @@ function isWhite(pitch) { return WHITE.indexOf(pitch % 12) !== -1 }
 
 // A minimal <video> stand-in: currentTime advances in real time while playing;
 // the scheduler reads it every tick just like a real element.
-function createVirtualVideo(duration) {
+export function createVirtualVideo(duration) {
   let paused = true
   let ended = false
   let base = 0            // currentTime at the last play/seek

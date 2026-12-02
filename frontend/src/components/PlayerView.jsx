@@ -20,6 +20,7 @@ import { loadCalibration, saveCalibration, effectiveCalibration } from '../calib
 import { createLiveSyncMonitor } from '../liveSync.js'
 import CalibrationWizard from './CalibrationWizard.jsx'
 import VisualTest from './VisualTest.jsx'
+import RoomSync from './RoomSync.jsx'
 import { prepareEvents, createVideoMidiPlayer } from '../videoMidiPlayer.js'
 
 const DEFAULTS = {
@@ -36,7 +37,8 @@ const LS = {
   outTv: 'pf_audio_tv',
   outPiano: 'pf_audio_piano',
   pianoVol: 'pf_audio_piano_vol',
-  pianoDelay: 'pf_audio_piano_delay'
+  pianoDelay: 'pf_audio_piano_delay',
+  advanced: 'pf_sync_advanced'
 }
 
 function lsStr(key, fallback) {
@@ -133,7 +135,10 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   const [volume, setVolume] = useState(function () { return lsNum(LS.vol, 1) })
   const [isFs, setIsFs] = useState(false)
   const [fsIdle, setFsIdle] = useState(false)
-  const barHoverRef = useRef(false)
+  // the transport bar; its live :hover decides whether fullscreen may hide it
+  // (a flag set on mouseenter stuck "on" when ⛶ was clicked and the mouse
+  // then stayed still, so the bar never hid)
+  const barRef = useRef(null)
 
   // where the video's sound plays (see audioRoute.js)
   const [outMode, setOutMode] = useState(function () { return lsStr(LS.outMode, 'default') })
@@ -172,6 +177,15 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   const [calibration, setCalibration] = useState(function () { return loadCalibration() })
   const [showCalibrate, setShowCalibrate] = useState(false)
   const [showVisual, setShowVisual] = useState(false)
+  const [showRoomSync, setShowRoomSync] = useState(false)
+  // the rarely-needed timing tools (tap, loop, calibrate, visual test, delay
+  // mode) stay folded away unless opened; remembered per computer
+  const [showAdvanced, setShowAdvanced] = useState(function () { return lsStr(LS.advanced, '0') === '1' })
+  // the saved starting-point trim, for the "go back to it" hint
+  const [defaultTrim, setDefaultTrim] = useState(function () {
+    const v = parseFloat(lsStr(LS.sync, ''))
+    return Number.isFinite(v) ? Math.round(v) : null
+  })
   // live closed-loop residual (only populated if the piano echoes its sensors
   // during playback); {medianErr, matches, samples}
   const [liveSyncInfo, setLiveSyncInfo] = useState(null)
@@ -817,7 +831,8 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
     if (idleTimer.current) clearTimeout(idleTimer.current)
     idleTimer.current = setTimeout(function () {
       const v = videoRef.current
-      if (barHoverRef.current || !v || v.paused) return
+      const bar = barRef.current
+      if ((bar && bar.matches(':hover')) || !v || v.paused) return
       setFsIdle(true)
     }, 2500)
   }
@@ -882,9 +897,29 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   // The trim is the room's (TV + piano), not the song's, so it is the default
   // every song starts from.
   function handleSaveDefault() {
-    localStorage.setItem(LS.sync, String(Math.round(trimMs)))
+    saveDefaultTrim(trimMs)
     localStorage.setItem(LS.pedal, String(Math.round(pedalMs)))
-    setSaveMsg('Saved as the trim every song starts with')
+    setSaveMsg('⭐ ' + Math.round(trimMs) + ' ms is now the starting point for every song' +
+      ' (songs with their own 💾 saved timing keep theirs)')
+  }
+
+  function saveDefaultTrim(ms) {
+    const v = Math.round(ms)
+    try { localStorage.setItem(LS.sync, String(v)) } catch (e) { /* blocked */ }
+    setDefaultTrim(v)
+  }
+
+  // 🎯 Sync result: it measures the room, so it is the new starting point
+  // for every song as well as the timing right now.
+  function applyRoomTrim(ms) {
+    setTrimMs(Math.round(ms))
+    saveDefaultTrim(ms)
+    setSaveMsg('🎯 Timing set to ' + Math.round(ms) + ' ms and saved as the starting point for every song')
+  }
+
+  function toggleAdvanced(on) {
+    setShowAdvanced(on)
+    try { localStorage.setItem(LS.advanced, on ? '1' : '0') } catch (e) { /* blocked */ }
   }
 
   // Toggle the piano's fixed-delay compensation mode. On = the scheduler assumes
@@ -1085,8 +1120,9 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
         </div>
 
         <div className="player-bar"
-          onMouseEnter={function () { barHoverRef.current = true; setFsIdle(false) }}
-          onMouseLeave={function () { barHoverRef.current = false; if (isFs) armIdle() }}>
+          ref={barRef}
+          onMouseEnter={function () { setFsIdle(false) }}
+          onMouseLeave={function () { if (isFs) armIdle() }}>
           <button className="primary" disabled={!ready} onClick={togglePlay}>
             {playing ? '⏸' : '▶'}
           </button>
@@ -1124,20 +1160,50 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
       <div className="player-controls">
         <div className="player-group">
           <label>
-            Room trim <strong>{Math.round(trimMs)} ms</strong>
-            <span className="meta"> (your TV + piano · − earlier · + later)</span>
+            TV ↔ piano timing <strong>{Math.round(trimMs)} ms</strong>
+            <span className="meta"> (− piano earlier · + later)</span>
           </label>
           <div className="row">
+            <button className="primary" disabled={!midi.connected}
+              title="The laptop mic listens to the TV and the piano and sets this for you"
+              onClick={function () {
+                const v = videoRef.current
+                if (v && !v.paused) v.pause()
+                setShowRoomSync(true)
+              }}>
+              🎯 Sync TV &amp; piano
+            </button>
+            <button onClick={function () { nudge(-10) }} title="Piano 10 ms earlier (,)">−10</button>
+            <button onClick={function () { nudge(10) }} title="Piano 10 ms later (.)">+10</button>
+            <button onClick={handleSaveDefault}
+              title="Every song starts from this timing (and pedal timing) unless it has its own saved">
+              ⭐ Set as starting point for all songs
+            </button>
+          </div>
+          {defaultTrim != null && Math.round(trimMs) !== defaultTrim && (
+            <div className="meta" style={{ marginTop: 4 }}>
+              Starting point is {defaultTrim} ms.{' '}
+              <button className="linkish" onClick={function () { setTrimMs(defaultTrim); setSaveMsg(null) }}>
+                Go back to it
+              </button>
+            </div>
+          )}
+          {alignInfo && <div className="meta" style={{ marginTop: 4 }}>{alignText()}</div>}
+          {saveMsg && <div className="meta" style={{ marginTop: 4 }}>{saveMsg}</div>}
+          <div className="row" style={{ marginTop: 6 }}>
+            <button className="linkish" onClick={function () { toggleAdvanced(!showAdvanced) }}>
+              {showAdvanced ? '▾ Fewer timing tools' : '▸ More timing tools'}
+            </button>
+          </div>
+          {showAdvanced && (<>
+          <div className="row" style={{ marginTop: 6 }}>
             <button onClick={function () { nudge(-50) }}>−50</button>
-            <button onClick={function () { nudge(-10) }}>−10</button>
             <input
               type="range" min="-2000" max="2000" step="10" value={trimMs}
               onChange={function (e) { setTrimMs(parseFloat(e.target.value)); setSaveMsg(null) }}
             />
-            <button onClick={function () { nudge(10) }}>+10</button>
             <button onClick={function () { nudge(50) }}>+50</button>
           </div>
-          {alignInfo && <div className="meta" style={{ marginTop: 4 }}>{alignText()}</div>}
           <div className="row" style={{ marginTop: 8 }}>
             <button className={alignInfo && alignInfo.state !== 'ok' ? 'primary' : ''}
               disabled={!ready || autoSyncBusy}
@@ -1188,6 +1254,7 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
               <span className="meta">unverified — run ⚡ Calibrate to confirm</span>
             )}
           </div>
+          </>)}
           {liveSyncInfo && liveSyncInfo.matches >= 5 && liveSyncInfo.medianErr != null && (
             <div className="row" style={{ marginTop: 6 }}>
               <span className="meta">
@@ -1202,9 +1269,9 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
           {tapMsg && <div className="meta">{tapMsg}</div>}
           {!tapMsg && (
             <div className="meta">
-              Each song lines itself up with its video. The trim is what your
-              TV and piano add — set it once (⭐ Use as default). Nudge live with
-              , and . while watching.
+              Each song lines itself up with its video. This timing is what your
+              TV and piano add: run 🎯 Sync once, or nudge with , and . while
+              watching, then ⭐ set it as the starting point.
             </div>
           )}
         </div>
@@ -1357,23 +1424,17 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
               title="Remember these offsets for this song">
               💾 Save timing for “{songLabel || 'song'}”
             </button>
-            <button onClick={handleSaveDefault}
-              title="Every song starts with this room trim and pedal timing">
-              ⭐ Use as default
-            </button>
           </div>
-          {saveMsg && <div className="meta">{saveMsg}</div>}
         </div>
       </div>
 
       <div className="meta player-help">
         Space play/pause · ←/→ skip 5s · , / . nudge piano ±10 ms · t tap sync ·
         m mute video · f fullscreen. HDMI the laptop to the TV, USB to the
-        piano's USB TO HOST port, press play. Best sync: turn on the piano's
-        <strong> MIDI IN Delay</strong> and tick <strong>500 ms delay mode</strong>,
-        run <strong>⚡ Calibrate</strong> once (verifies the delay and measures your
-        TV), then set the room trim once with 🎹 Visual sync test and ⭐ Use as
-        default. Every song lines itself up with its own video automatically.
+        piano's USB TO HOST port, press play. Set the TV ↔ piano timing once
+        with <strong>🎯 Sync TV &amp; piano</strong>; it becomes every song's
+        starting point. Every song lines itself up with its own video
+        automatically.
       </div>
 
       {showCalibrate && (
@@ -1386,6 +1447,17 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
           }}
           onClose={function () { setShowCalibrate(false) }}
           onLaunchVisual={function () { setShowCalibrate(false); setShowVisual(true) }}
+        />
+      )}
+
+      {showRoomSync && (
+        <RoomSync
+          midi={midi}
+          calibration={calibration}
+          trimMs={trimMs}
+          tvSinkId={outTv || ''}
+          onApply={applyRoomTrim}
+          onClose={function () { setShowRoomSync(false) }}
         />
       )}
 
