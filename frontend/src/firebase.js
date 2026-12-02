@@ -379,6 +379,21 @@ export async function updateSongSettings(id, existingSettings, patch) {
   return settings
 }
 
+// Point a library song at a video in the local media folder (or clear it with
+// null). Clears the measured alignment so the Play tab re-measures.
+export async function setSongVideo(id, existingSettings, localVideo, isBacking) {
+  if (!db) throw new Error('Firebase not configured')
+  const settings = { ...(existingSettings || {}) }
+  delete settings.videoAlignMs
+  delete settings.videoStartSec
+  await updateDoc(doc(db, SONGS, id), {
+    localVideo: localVideo || null,
+    videoIsBacking: Boolean(localVideo && isBacking),
+    settings: settings
+  })
+  return settings
+}
+
 // Folders are identified by name (stored on each song's `folder` field). The
 // `folders` collection just persists names so empty folders survive reloads.
 export async function listFolders() {

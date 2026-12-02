@@ -349,6 +349,30 @@ export function mediaVideoUrl(name) {
   return BASE + '/media/' + encodeURIComponent(name)
 }
 
+// Videos in the local media folder: [{ name, size }].
+export async function listMedia() {
+  const res = await fetch(BASE + '/media')
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.detail || 'Could not list videos')
+  return data.files || []
+}
+
+// Delete one archived video file (the song keeps its audio and MIDI).
+export async function deleteMedia(name) {
+  const res = await fetch(BASE + '/media/' + encodeURIComponent(name), { method: 'DELETE' })
+  const data = await res.json().catch(function () { return {} })
+  if (!res.ok) throw new Error(data.detail || 'Could not delete the video')
+  return data
+}
+
+// Delete the video kept with a Convert-tab song.
+export async function deleteJobVideo(id) {
+  const res = await fetch(BASE + '/jobs/' + id + '/video', { method: 'DELETE' })
+  const data = await res.json().catch(function () { return {} })
+  if (!res.ok) throw new Error(data.detail || 'Could not delete the video')
+  return data
+}
+
 // Move a job's kept video into the local media folder before the job is
 // deleted (move-to-library). offsetMs = the export offset the library MIDI is
 // baked with. Returns { file, videoStartSec, videoAlignMs, ... } — store them

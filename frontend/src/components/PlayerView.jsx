@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getEvents, decodeMidi, saveJobSettings, jobVideoUrl, mediaVideoUrl,
-  autoSyncJob, autoSyncMedia
+  autoSyncJob, autoSyncMedia, listMedia, deleteMedia, deleteJobVideo
 } from '../api.js'
 import { createMidiOut } from '../midiOut.js'
 import {
@@ -14,7 +14,7 @@ import {
   measureSpeakerDelay
 } from '../audioRoute.js'
 import { createMockMidiOut, mockMidiEnabled } from '../devMockMidi.js'
-import { updateSongSettings } from '../firebase.js'
+import { updateSongSettings, setSongVideo } from '../firebase.js'
 import { localMp3Bytes } from '../localLibrary.js'
 import { loadCalibration, saveCalibration, effectiveCalibration } from '../calibrate.js'
 import { createLiveSyncMonitor } from '../liveSync.js'
@@ -69,6 +69,18 @@ function writeLocalSync(id, patch) {
   } catch (e) { /* storage full / blocked: re-measures next time */ }
 }
 
+// Customer (local) library songs can't take a field write either, so a video
+// linked by hand is remembered here, keyed by song id.
+function readLocalVideo(id) {
+  try { return localStorage.getItem('pf_lib_video_' + id) || null } catch (e) { return null }
+}
+function writeLocalVideo(id, name) {
+  try {
+    if (name) localStorage.setItem('pf_lib_video_' + id, name)
+    else localStorage.removeItem('pf_lib_video_' + id)
+  } catch (e) { /* blocked: the link is lost on restart */ }
+}
+
 // The library list is big (every song's MIDI); keep one copy across tab
 // switches instead of refetching on every visit.
 let libCache = null
@@ -100,6 +112,9 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   // The picker lists only songs with a saved video unless this is ticked (for
   // playing a song against a video file picked by hand).
   const [showAllSongs, setShowAllSongs] = useState(false)
+  // "Link video" picker: files in the local media folder (null = closed)
+  const [mediaFiles, setMediaFiles] = useState(null)
+  const [videoMsg, setVideoMsg] = useState(null)
   const [perf, setPerf] = useState(null)       // prepared note/pedal events
   const [songJob, setSongJob] = useState(null) // backing job when sel=job:*
   const [loadErr, setLoadErr] = useState(null)
@@ -206,6 +221,11 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
     let dead = false
     Promise.resolve(loadLibrary()).then(function (list) {
       const songs = (list || []).filter(function (s) { return s && s.midiBase64 })
+        .map(function (s) {
+          if (fam || s.localVideo) return s
+          const o = readLocalVideo(s.id)
+          return o ? { ...s, localVideo: o } : s
+        })
       songs.sort(function (a, b) { return (a.title || '').localeCompare(b.title || '') })
       libCache = { at: Date.now(), list: songs, family: fam }
       if (!dead) setLibList(songs)
@@ -296,6 +316,7 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
   // Load + prepare the selected song's events; auto-load its saved video and
   // line it up with the video automatically.
   const libKey = libSong ? libSong.id : null
+  const libVideoKey = libSong ? (libSong.localVideo || '') : ''
   useEffect(function () {
     let dead = false
     const req = ++alignReqRef.current
@@ -380,7 +401,7 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
       load().catch(function (e) { if (!dead) setLoadErr(e.message || String(e)) })
     }
     return function () { dead = true }
-  }, [sel, libKey])
+  }, [sel, libKey, libVideoKey])
 
   // Bind the scheduler once both the song and a video are loaded.
   useEffect(function () {
@@ -550,6 +571,77 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
     setTime(0)
     setDuration(0)
     setLoop(null)
+  }
+
+  // Point the open library song at a file in the media folder (null = none).
+  async function setLibVideo(song, name) {
+    let settings = song.settings
+    if (isFamily) settings = await setSongVideo(song.id, song.settings, name, false)
+    else {
+      writeLocalVideo(song.id, name)
+      writeLocalSync(song.id, { videoAlignMs: null, videoStartSec: null })
+    }
+    const patch = { localVideo: name || null, videoIsBacking: false, settings: settings }
+    setLibSong(function (s) { return s && s.id === song.id ? { ...s, ...patch } : s })
+    if (libCache) {
+      libCache.list = libCache.list.map(function (x) {
+        return x.id === song.id ? { ...x, ...patch } : x
+      })
+    }
+    setLibList(function (l) {
+      return l ? l.map(function (x) { return x.id === song.id ? { ...x, ...patch } : x }) : l
+    })
+  }
+
+  async function openLinkPicker() {
+    setVideoMsg(null)
+    try { setMediaFiles(await listMedia()) }
+    catch (e) { setVideoMsg('Could not list saved videos: ' + e.message) }
+  }
+
+  async function linkVideo(name) {
+    const song = libSongRef.current
+    setMediaFiles(null)
+    if (!song || !name) return
+    try {
+      await setLibVideo(song, name)
+      setVideoMsg('Linked "' + name + '" to this song.')
+    } catch (e) { setVideoMsg('Could not link the video: ' + e.message) }
+  }
+
+  // Delete the song's saved video; its audio/MIDI stay.
+  async function removeVideo() {
+    setVideoMsg(null)
+    try {
+      if (sel === 'lib' && libSong && libSong.localVideo) {
+        const name = libSong.localVideo
+        const sharedWith = (libList || []).filter(function (s) {
+          return s.id !== libSong.id && s.localVideo === name
+        }).length
+        const ok = window.confirm('Delete the video "' + name + '"?\n\n' +
+          "The song's audio and piano notes are kept." +
+          (sharedWith > 0 ? '\n\n' + sharedWith + ' other song(s) use this same video; they lose it too.' : '') +
+          '\n\nThis cannot be undone.')
+        if (!ok) return
+        await deleteMedia(name)
+        if (sharedWith > 0) {
+          for (const s of libList) {
+            if (s.id !== libSong.id && s.localVideo === name) await setLibVideo(s, null)
+          }
+        }
+        await setLibVideo(libSong, null)
+      } else if (songJob && songJob.videoFile) {
+        const ok = window.confirm('Delete the video saved with "' + songJob.name + '"?\n\n' +
+          "The song's audio and piano notes are kept.\n\nThis cannot be undone.")
+        if (!ok) return
+        await deleteJobVideo(songJob.id)
+        setSongJob({ ...songJob, videoFile: null, videoAlign: null })
+      } else return
+      setVideoUrl(null)
+      setVideoName('')
+      setAlignInfo(null)
+      setVideoMsg('Video deleted. The song is kept.')
+    } catch (e) { setVideoMsg('Could not delete the video: ' + e.message) }
   }
 
   function pickVideo(file) {
@@ -843,6 +935,22 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
         </div>
       )}
       {loadErr && <div className="notice warn">Could not load song: {loadErr}</div>}
+      {videoMsg && <div className="notice">{videoMsg}</div>}
+      {mediaFiles && (
+        <div className="notice">
+          <div><strong>Saved videos</strong> — pick the one for this song:</div>
+          {mediaFiles.length === 0 && <div className="meta">No saved videos found.</div>}
+          {mediaFiles.map(function (f) {
+            return (
+              <div key={f.name}>
+                <button onClick={function () { linkVideo(f.name) }}>{f.name}</button>
+                {' '}<span className="meta">{(f.size / 1048576).toFixed(1)} MB</span>
+              </div>
+            )
+          })}
+          <button onClick={function () { setMediaFiles(null) }}>Cancel</button>
+        </div>
+      )}
 
       <div className="player-top">
         <select
@@ -892,6 +1000,19 @@ export default function PlayerView({ jobs, initial, loadLibrary, isFamily }) {
         <button onClick={function () { fileRef.current.click() }}>
           🎬 {videoName ? videoName : 'Choose video file…'}
         </button>
+        {sel === 'lib' && libSong && (
+          <button onClick={openLinkPicker}
+            title="Point this song at a video already saved on this computer">
+            🔗 Link saved video…
+          </button>
+        )}
+        {((sel === 'lib' && libSong && libSong.localVideo) ||
+          (songJob && songJob.videoFile)) && (
+          <button onClick={removeVideo}
+            title="Delete this song's video file; its audio and notes stay">
+            🗑 Delete video
+          </button>
+        )}
         <input
           ref={fileRef} type="file" accept="video/*" style={{ display: 'none' }}
           onChange={function (e) { pickVideo(e.target.files[0]) }}

@@ -2054,6 +2054,71 @@ def get_job_video(job_id: str, request: Request):
     return _serve_video(path, request)
 
 
+_VIDEO_EXTS = (".mp4", ".m4v", ".mkv", ".mov", ".webm", ".avi")
+
+
+@app.get("/api/media")
+def list_media():
+    """Videos in the local media folder, so the Play tab can link one to a
+    library song that lost (or never got) its video filename."""
+    out = []
+    try:
+        names = os.listdir(MEDIA_DIR)
+    except OSError:
+        names = []
+    for n in names:
+        p = os.path.join(MEDIA_DIR, n)
+        if (os.path.isfile(p) and n.lower().endswith(_VIDEO_EXTS)):
+            out.append({"name": n, "size": os.path.getsize(p)})
+    out.sort(key=lambda x: x["name"].lower())
+    return {"files": out}
+
+
+@app.delete("/api/media/{name}")
+def delete_media(name: str):
+    """Delete one archived video (the song's audio/MIDI is untouched)."""
+    if "/" in name or "\\" in name or ".." in name:
+        raise HTTPException(400, "bad name")
+    if not name.lower().endswith(_VIDEO_EXTS):
+        raise HTTPException(400, "not a video file")
+    path = os.path.join(MEDIA_DIR, name)
+    if not os.path.isfile(path):
+        return {"deleted": False}
+    try:
+        os.remove(path)
+    except OSError as e:
+        raise HTTPException(409, "could not delete the video: " + str(e))
+    return {"deleted": True}
+
+
+@app.delete("/api/jobs/{job_id}/video")
+def delete_job_video(job_id: str):
+    """Drop the video kept with a Convert-tab song (video.<ext> and the
+    video_bg.mp4 backing-track mux). The song itself is untouched."""
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    d = _job_dir(job_id)
+    removed = 0
+    try:
+        names = os.listdir(d)
+    except OSError:
+        names = []
+    for n in names:
+        if n == "video_bg.mp4" or (n.startswith("video.") and
+                                   n.lower().endswith(_VIDEO_EXTS)):
+            try:
+                os.remove(os.path.join(d, n))
+                removed += 1
+            except OSError as e:
+                raise HTTPException(409, "could not delete the video: " + str(e))
+    with jobs_lock:
+        job.pop("videoFile", None)
+        job.pop("videoAlign", None)
+        _persist(job_id)
+    return {"deleted": removed}
+
+
 @app.get("/api/media/{name}")
 def get_media(name: str, request: Request):
     """Serve an archived video from the local media folder (library songs)."""
