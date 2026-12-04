@@ -322,29 +322,6 @@ export async function listSongs() {
   return out
 }
 
-function norm(s) {
-  return (s || '').trim().toLowerCase()
-}
-
-// True when an existing library song is the "same" as one being saved:
-// identical source link (strong match) or identical title (case-insensitive).
-export function isSameSong(existing, title, sourceUrl) {
-  if (sourceUrl && existing.sourceUrl && existing.sourceUrl === sourceUrl) {
-    return true
-  }
-  return norm(title) !== '' && norm(existing.title) === norm(title)
-}
-
-// Return the first library song that duplicates the given title/source, or
-// null. Used to warn before adding a song that's already saved.
-export async function findExistingSong(title, sourceUrl) {
-  if (!db) return null
-  const songs = await listSongs()
-  return songs.find(function (s) {
-    return isSameSong(s, title, sourceUrl)
-  }) || null
-}
-
 export async function deleteSong(id, mp3Path) {
   if (!db) throw new Error('Firebase not configured')
   // Delete the Storage object first; a missing/failed audio delete must not

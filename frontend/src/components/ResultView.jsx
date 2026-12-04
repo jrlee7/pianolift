@@ -6,7 +6,9 @@ import {
   getDrives, exportToDrive, trimJob, saveJobSettings, archiveVideo,
   videoSyncFields
 } from '../api.js'
-import { saveSong, findExistingSong } from '../firebase.js'
+import { saveSong } from '../firebase.js'
+import { localSave } from '../localLibrary.js'
+import { libraryList, sameSong } from '../songDupes.js'
 import { createPreviewPlayer, createNotePlayer } from '../previewSynth.js'
 
 const DEFAULTS = {
@@ -22,7 +24,7 @@ function tagIds(ev) {
   return ev
 }
 
-export default function ResultView({ job, firebaseReady, onArchived, onPlayVideo }) {
+export default function ResultView({ job, firebaseReady, isFamily, onArchived, onPlayVideo }) {
   const [events, setEvents] = useState(null)
   // Seed from the job's saved sliders so a re-opened song shows its tuning.
   const [settings, setSettings] = useState(
@@ -431,22 +433,24 @@ export default function ResultView({ job, firebaseReady, onArchived, onPlayVideo
     if (dirty && !window.confirm(
       'You have unsaved edits. Move to library using the last SAVED version? ' +
       'Hit Cancel, then "Save edits" first to include them.')) return
-    // Warn before adding a song that's already in the library (matched by
-    // source link or title). Best-effort — a lookup failure must not block a
-    // legitimate save.
+    // Warn before adding a song that's already in the library (same video,
+    // or same title for files). Best-effort — a lookup failure must not block
+    // a legitimate save.
     try {
-      const dup = await findExistingSong(job.name, job.sourceUrl)
+      const songs = await libraryList(isFamily)
+      const dup = songs.find(function (s) { return sameSong(s, job) })
+      const added = dup && (dup.createdAt && dup.createdAt.toDate
+        ? dup.createdAt.toDate()
+        : (typeof dup.createdAt === 'number' ? new Date(dup.createdAt) : null))
       if (dup && !window.confirm(
         '“' + dup.title + '” is already in your library' +
-        (dup.createdAt && dup.createdAt.toDate
-          ? ' (added ' + dup.createdAt.toDate().toLocaleDateString() + ')'
-          : '') +
+        (added ? ' (added ' + added.toLocaleDateString() + ')' : '') +
         '. Add another copy anyway?')) return
     } catch (e) { /* dup check best-effort */ }
     setSaving(true)
     try {
       const b64 = await fetchMidiBase64(job.id, settings)
-      if (b64.length > 900000) {
+      if (isFamily && b64.length > 900000) {
         alert('MIDI too large for the cloud library (>900KB). Download it instead.')
         setSaving(false)
         return
@@ -477,16 +481,23 @@ export default function ResultView({ job, firebaseReady, onArchived, onPlayVideo
           videoSync = videoSyncFields(archived)
         } catch (e) { /* best-effort — song still moves without its video */ }
       }
-      const r = await saveSong({
+      const songMeta = {
         title: job.name,
         noteCount: events ? events.notes.length : job.noteCount,
         pedalCount: events ? events.pedals.length : job.pedalCount,
         settings: { ...settings, ...videoSync },
         midiBase64: b64,
         sourceUrl: job.sourceUrl || null,
+        // album-split track: which chapter of the shared video it is
+        sourceSection: job.section || null,
         localVideo: localVideo,
         videoIsBacking: job.videoFile === 'video_bg.mp4'
-      }, mp3Blob)
+      }
+      // Family → shared cloud library; customers → on-device local library
+      // (the cloud rules only let family accounts write songs).
+      let r = { mp3Uploaded: true }
+      if (isFamily) r = await saveSong(songMeta, mp3Blob)
+      else await localSave(songMeta, mp3Blob)
       if (mp3Blob && !r.mp3Uploaded) {
         alert('Saved the MIDI, but the source audio upload failed: ' +
           (r.mp3Error || 'unknown error') +

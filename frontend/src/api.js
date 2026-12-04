@@ -15,10 +15,13 @@ export async function uploadMp3(file, pianoOnly) {
 
 // section: { start, end, name } to download only one chapter of a video
 // that has an album's worth of chapter markers on it (see probeUrl).
-export async function submitUrl(url, pianoOnly, includeVideo, section) {
+// title: the video's title if already known (probe / playlist listing), so
+// the queued job card shows it before the download starts.
+export async function submitUrl(url, pianoOnly, includeVideo, section, title) {
   const body = {
     url: url, pianoOnly: pianoOnly, includeVideo: Boolean(includeVideo)
   }
+  if (title) body.title = title
   if (section) {
     body.sectionStart = section.start
     body.sectionEnd = section.end

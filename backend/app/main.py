@@ -287,6 +287,10 @@ def create_job_from_url(payload: dict = Body(...)):
     piano_only = bool(payload.get("pianoOnly"))
     include_video = bool(payload.get("includeVideo"))
     track_name = (payload.get("trackName") or "").strip() or None
+    # Title the frontend already knows from its probe / playlist listing, so a
+    # queued job shows its song instead of a placeholder until it starts. The
+    # download's own title still replaces it once the job runs.
+    title_hint = (payload.get("title") or "").strip() or None
     section = None
     if payload.get("sectionStart") is not None and payload.get("sectionEnd") is not None:
         try:
@@ -299,7 +303,8 @@ def create_job_from_url(payload: dict = Body(...)):
     os.makedirs(_job_dir(job_id), exist_ok=True)
     job = {
         "id": job_id,
-        "name": track_name or "Fetching from link…",
+        "name": (track_name or (_safe_name(title_hint) if title_hint else None)
+                 or "Fetching from link…"),
         "status": "processing",
         "stage": "downloading",
         "progress": 0,
@@ -308,6 +313,10 @@ def create_job_from_url(payload: dict = Body(...)):
         "sourceUrl": url,
         "createdAt": time.time(),
     }
+    if section:
+        # Album-split track: every track shares the video's link, so this is
+        # what tells two tracks apart (duplicate checks, library songs).
+        job["section"] = list(section)
     with jobs_lock:
         jobs[job_id] = job
         _persist(job_id)

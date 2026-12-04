@@ -23,10 +23,11 @@ import PlaylistModal from './components/PlaylistModal.jsx'
 import DiskTitlesModal from './components/DiskTitlesModal.jsx'
 import UsbPrepareModal from './components/UsbPrepareModal.jsx'
 import {
-  firebaseReady, saveSong, saveSourceUrl, listSongs, isSameSong, findExistingSong,
+  firebaseReady, saveSong, saveSourceUrl, listSongs,
   onAuth, getAccount, isFamilyUser, signOut, recordConversion
 } from './firebase.js'
 import { localSave } from './localLibrary.js'
+import { dupContext, findDup, dupWhere, libraryList, sameSong } from './songDupes.js'
 
 // Slider settings used for bulk export/move. Per-song tuning happens in the
 // open editor; batch actions render with the pipeline defaults.
@@ -46,6 +47,13 @@ function fsSafe(name) {
     .slice(0, 60)
     .replace(/[ .]+$/, '')
   return cleaned || 'song'
+}
+
+// "Already added" list for a batch that skipped songs, or null when none were.
+function skippedNote(names, what) {
+  if (!names.length) return null
+  return 'Skipped ' + names.length + ' ' + what + ' already queued, converted or in '
+    + 'your library:\n\n' + names.join('\n')
 }
 
 async function writeInto(dir, filename, data) {
@@ -192,32 +200,59 @@ export default function App() {
     return function () { clearInterval(t) }
   }, [refresh])
 
+  // A song already queued, converted or in the library is never added again
+  // by accident: one file asks first, a multi-file drop skips those and says
+  // which.
   async function handleFiles(files, pianoOnly) {
+    const ctx = await dupContext(isFamily)
     for (let i = 0; i < files.length; i++) {
+      const item = { title: files[i].name.replace(/\.[^.]+$/, '') }
+      const dup = findDup(ctx, item)
+      if (dup) {
+        if (files.length > 1) { ctx.skipped.push(files[i].name); continue }
+        if (!confirm('"' + (dup.title || item.title) + '" is ' + dupWhere(dup.where)
+          + '. Convert it again anyway?')) continue
+      }
       if (!consumeCredit()) break // free tier exhausted → activation modal
       try {
         await uploadMp3(files[i], pianoOnly)
+        ctx.added.push(item)
       } catch (e) {
         alert('Upload failed: ' + e.message)
       }
     }
     refresh()
+    const note = skippedNote(ctx.skipped, 'file(s)')
+    if (note) alert(note)
   }
 
   // The single-video path (unchanged behavior): one job for the whole link.
-  async function startUrlJob(url, pianoOnly, includeVideo, section) {
-    if (!consumeCredit()) return false // free tier exhausted → activation modal
-    if (firebaseReady && !section) {
-      try {
-        const dup = await findExistingSong(null, url)
-        if (dup && !confirm(
-          '"' + (dup.title || 'This song') + '" is already in your library. '
-          + 'Convert it again anyway?'
-        )) return
-      } catch (e) { /* best-effort — a lookup failure must not block converting */ }
+  // opts.title: known video title, shown on the queued card right away.
+  // opts.ctx: dupContext of a multi-job add. Copies already queued, converted
+  // or in the library are then skipped without asking (named in
+  // ctx.skipped); a lone add asks first instead. Returns false to stop a
+  // batch, 'dup' for a skipped song.
+  async function startUrlJob(url, pianoOnly, includeVideo, section, opts) {
+    const o = opts || {}
+    const item = {
+      title: section ? section.name : (o.title || ''),
+      sourceUrl: url,
+      section: section ? [section.start, section.end] : null
     }
+    const ctx = o.ctx || await dupContext(isFamily)
+    const dup = findDup(ctx, item)
+    if (dup) {
+      if (o.ctx) {
+        ctx.skipped.push(item.title || dup.title || url)
+        return 'dup'
+      }
+      if (!confirm('"' + (dup.title || item.title || 'This song') + '" is '
+        + dupWhere(dup.where) + '. Convert it again anyway?')) return 'dup'
+    }
+    if (!consumeCredit()) return false // free tier exhausted → activation modal
     try {
-      await submitUrl(url, pianoOnly, includeVideo, section)
+      await submitUrl(url, pianoOnly, includeVideo, section, o.title)
+      ctx.added.push(item)
       // Keep a history of every converted link so the source video can be
       // found again later (see the Links tab). Best-effort — a Firebase blip
       // must not block the conversion that already started.
@@ -257,7 +292,7 @@ export default function App() {
       setSplitPrompt({ url, title, chapters, pianoOnly, includeVideo })
       return
     }
-    await startUrlJob(url, pianoOnly, includeVideo)
+    await startUrlJob(url, pianoOnly, includeVideo, null, { title })
     refresh()
   }
 
@@ -265,12 +300,17 @@ export default function App() {
     const { pianoOnly, includeVideo } = playlistPrompt
     setPlaylistPrompt(null)
     // One whole-video job per entry, in playlist order. Each consumes a free
-    // credit inside startUrlJob; the loop stops if the tier runs out.
+    // credit inside startUrlJob; the loop stops if the tier runs out. Videos
+    // already queued, converted or in the library are skipped.
+    const ctx = await dupContext(isFamily)
     for (let i = 0; i < selected.length; i++) {
-      const ok = await startUrlJob(selected[i].url, pianoOnly, includeVideo)
+      const ok = await startUrlJob(selected[i].url, pianoOnly, includeVideo,
+        null, { title: selected[i].title, ctx })
       if (ok === false) break
     }
     refresh()
+    const note = skippedNote(ctx.skipped, 'video(s)')
+    if (note) alert(note)
   }
 
   async function handlePlaylistSingle() {
@@ -285,21 +325,24 @@ export default function App() {
   async function handleSplitConfirm(selected) {
     const { url, pianoOnly, includeVideo } = splitPrompt
     setSplitPrompt(null)
+    const ctx = await dupContext(isFamily)
     for (let i = 0; i < selected.length; i++) {
       const ch = selected[i]
       const ok = await startUrlJob(url, pianoOnly, includeVideo, {
         start: ch.start, end: ch.end,
         name: ch.title || ('Track ' + (i + 1))
-      })
+      }, { ctx })
       if (!ok) break // out of free credits or a submit failed — stop the batch
     }
     refresh()
+    const note = skippedNote(ctx.skipped, 'track(s)')
+    if (note) alert(note)
   }
 
   async function handleSplitSingle() {
-    const { url, pianoOnly, includeVideo } = splitPrompt
+    const { url, title, pianoOnly, includeVideo } = splitPrompt
     setSplitPrompt(null)
-    await startUrlJob(url, pianoOnly, includeVideo)
+    await startUrlJob(url, pianoOnly, includeVideo, null, { title })
     refresh()
   }
 
@@ -523,34 +566,32 @@ export default function App() {
   }
 
   async function moveToLibrary(chosen) {
-    // Flag songs already in the library (same source link or title). Let the
-    // user add them again or skip just those. A lookup failure skips the check
-    // rather than blocking the move.
-    let toMove = chosen
-    if (isFamily) try {
-      const existing = await listSongs()
-      const dups = chosen.filter(function (j) {
-        return existing.some(function (s) { return isSameSong(s, j.name, j.sourceUrl) })
-      })
-      if (dups.length) {
-        const names = dups.map(function (j) { return j.name }).join(', ')
-        const addAnyway = confirm(
-          dups.length + ' of these are already in your library:\n' + names +
-          '\n\nOK = add them again anyway.\nCancel = skip those, move only the new ones.')
-        if (!addAnyway) {
-          toMove = chosen.filter(function (j) {
-            return !existing.some(function (s) { return isSameSong(s, j.name, j.sourceUrl) })
-          })
-        }
-      }
-    } catch (e) { /* dedupe best-effort */ }
+    // Songs already in the library (same video, or same title for files) —
+    // and a second selected copy of one song — stay in the Convert list
+    // instead of being saved twice. Adding a deliberate extra copy is still
+    // possible one song at a time from its editor, which asks first. A lookup
+    // failure skips the check rather than blocking the move.
+    let existing = []
+    try { existing = await libraryList(isFamily) } catch (e) { /* dedupe best-effort */ }
+    const toMove = []
+    const skipped = []
+    chosen.forEach(function (j) {
+      const dup = existing.some(function (s) { return sameSong(s, j) })
+        || toMove.some(function (m) { return sameSong(m, j) })
+      if (dup) skipped.push(j.name)
+      else toMove.push(j)
+    })
     if (!toMove.length) {
       alert('All selected songs are already in the library — nothing moved.')
       return
     }
     if (!confirm('Move ' + toMove.length + ' song' + (toMove.length === 1 ? '' : 's') +
       ' to the library? They leave the Convert list. Renders use each song\'s ' +
-      'saved editor tuning (defaults if never opened).')) return
+      'saved editor tuning (defaults if never opened).' +
+      (skipped.length
+        ? '\n\nSkipping ' + skipped.length + ' already in your library (they stay ' +
+          'in the Convert list):\n' + skipped.join('\n')
+        : ''))) return
     setBatchResult(null)
     setBatch({ done: 0, total: toMove.length, verb: 'Moving' })
     const errors = []
@@ -589,6 +630,8 @@ export default function App() {
           settings: { ...settings, ...videoSync },
           midiBase64: b64,
           sourceUrl: job.sourceUrl || null,
+          // album-split track: which chapter of the shared video it is
+          sourceSection: job.section || null,
           localVideo: localVideo,
           videoIsBacking: job.videoFile === 'video_bg.mp4'
         }
@@ -972,6 +1015,7 @@ export default function App() {
                   <ResultView
                     job={job}
                     firebaseReady={firebaseReady}
+                    isFamily={isFamily}
                     onArchived={handleArchived}
                     onPlayVideo={handlePlayJob}
                   />
